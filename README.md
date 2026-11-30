@@ -38,13 +38,15 @@ Browse and manage your Trello boards, lists and cards from PowerToys Command Pal
 - **Card details** in a side panel: description (Markdown), labels, due date, and optionally checklists, members and attachments
 - **Filter** cards: All, Completed, Incomplete, Overdue
 - **Create** a card by typing its name in the search box
-- **Edit** a card's title and description
+- **Edit** a card's title, description and labels (from the board's existing labels)
 - **Mark** cards complete or incomplete
 - **Reorder** cards in a list with Move up and Move down
+- **Lists**: create a list by typing its name on a board, rename it, reorder lists with Move up and Move down, and archive a list
 - **Move** a card to another list, or **copy** it to one
 - **Comments**: read, add, edit, delete and copy comments
-- **Archive** cards, and search archived cards on a board
+- **Archive** cards, and search archived cards on a board to unarchive them
 - **Search** all cards on a board
+- **Find** boards, lists and cards straight from the main Command Palette search
 - **Open** a card in your browser, or copy its URL
 - **Pin** boards and lists to the top of Command Palette
 - **Dark and light** label colors, following your Windows theme or set by you
@@ -56,8 +58,18 @@ Browse and manage your Trello boards, lists and cards from PowerToys Command Pal
 | `Enter` | Open the selected board or list. |
 | `Ctrl` + `Enter` | Mark the selected card as complete (or incomplete again) |
 | `Ctrl` + `K` | All actions for the selected item |
-| `Ctrl` + `Up` / `Down` | Move card up or down |
-| `Ctrl` + `R` | Refresh the list |
+| `Ctrl` + `Up` / `Down` | Move the card or list up or down |
+| `Ctrl` + `M` | Move the card to another list |
+| `Ctrl` + `Shift` + `M` | Copy the card to a list |
+| `Ctrl` + `E` | Edit the card or your comment, or rename the list |
+| `Ctrl` + `Shift` + `N` | Add a comment to the card |
+| `Ctrl` + `Shift` + `O` | Show the card's comments |
+| `Ctrl` + `O` | Open the card in the browser |
+| `Ctrl` + `Shift` + `C` | Copy the card's URL, or the comment's text |
+| `Ctrl` + `F` | Search cards on the list's board |
+| `Ctrl` + `Shift` + `F` | Search archived cards on the list's board |
+| `Ctrl` + `Shift` + `Delete` | Archive the card or list, or delete your comment |
+| `Ctrl` + `R` | Refresh the cards or comments |
 
 ## Requirements
 

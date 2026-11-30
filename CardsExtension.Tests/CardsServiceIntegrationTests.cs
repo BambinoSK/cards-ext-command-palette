@@ -57,6 +57,23 @@ public sealed class CardsServiceIntegrationTests
     }
 
     [Fact]
+    public async Task GetBoardsWithListsAsync_RequestsOpenListsInTheSameCall()
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("GET", "/1/members/me/boards", (200, """
+            [ { "id": "b1", "name": "Personal", "closed": false,
+                "lists": [ { "id": "l1", "name": "To Do", "idBoard": "b1", "closed": false } ] } ]
+            """));
+
+        var boards = await service.GetBoardsWithListsAsync();
+
+        var list = Assert.Single(Assert.Single(boards).Lists!);
+        Assert.Equal("To Do", list.Name);
+        Assert.Equal("b1", list.IdBoard);
+        Assert.Contains("lists=open", Assert.Single(handler.Requests).Url);
+    }
+
+    [Fact]
     public async Task GetListsAsync_RequestsOpenListsOnTheBoard()
     {
         var (service, handler) = MakeService();
@@ -142,6 +159,63 @@ public sealed class CardsServiceIntegrationTests
     }
 
     [Fact]
+    public async Task CreateListAsync_SendsNameBoardAndPosInJsonBody()
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("POST", "/1/lists", (200, """{ "id": "l9", "name": "Ideas", "idBoard": "b1", "closed": false, "pos": 70000 }"""));
+
+        var list = await service.CreateListAsync("b1", "Ideas");
+
+        Assert.Equal("l9", list!.Id);
+        Assert.Equal(70000, list.Pos);
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal("POST", request.Method);
+        Assert.EndsWith("/1/lists", request.Url);
+        Assert.Contains("\"name\":\"Ideas\"", request.Body);
+        Assert.Contains("\"idBoard\":\"b1\"", request.Body);
+        Assert.Contains("\"pos\":\"bottom\"", request.Body);
+    }
+
+    [Fact]
+    public async Task UpdateListPositionAsync_SendsPos_AndReturnsServerAssignedPos()
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("PUT", "/1/lists/l1", (200, """{ "id": "l1", "pos": 1536.5 }"""));
+
+        var pos = await service.UpdateListPositionAsync("l1", "1536.5");
+
+        Assert.Equal(1536.5, pos);
+        Assert.EndsWith("/1/lists/l1?pos=1536.5", Assert.Single(handler.Requests).Url);
+    }
+
+    [Fact]
+    public async Task ArchiveListAsync_ClosesTheList()
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("PUT", "/1/lists/l1", (200, """{ "id": "l1", "closed": true }"""));
+
+        await service.ArchiveListAsync("l1");
+
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal("PUT", request.Method);
+        Assert.EndsWith("/1/lists/l1?closed=true", request.Url);
+    }
+
+    [Fact]
+    public async Task RenameListAsync_SendsTheNameInAJsonBody()
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("PUT", "/1/lists/l1", (200, """{ "id": "l1", "name": "Done & dusted?" }"""));
+
+        await service.RenameListAsync("l1", "Done & dusted?");
+
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal("PUT", request.Method);
+        Assert.EndsWith("/1/lists/l1", request.Url);
+        Assert.Equal("Done & dusted?", (string?)System.Text.Json.Nodes.JsonNode.Parse(request.Body!)!["name"]);
+    }
+
+    [Fact]
     public async Task AddCommentAsync_SendsTextInJsonBody_LongCommentsStayOutOfUrl()
     {
         var (service, handler) = MakeService();
@@ -186,6 +260,46 @@ public sealed class CardsServiceIntegrationTests
         Assert.Equal("{\"desc\":\"New description\"}", handler.Requests[1].Body);
         // An EMPTY description is a real value: it clears the description.
         Assert.Equal("{\"desc\":\"\"}", handler.Requests[2].Body);
+    }
+
+    [Fact]
+    public async Task UpdateCardAsync_SendsLabelIdsCommaSeparated_AndEmptyToClear()
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("PUT", "/1/cards/c1", (200, "{}"), (200, "{}"));
+
+        await service.UpdateCardAsync("c1", null, null, ["lb1", "lb2"]);
+        await service.UpdateCardAsync("c1", null, null, []);
+
+        Assert.Equal("{\"idLabels\":\"lb1,lb2\"}", handler.Requests[0].Body);
+        Assert.Equal("{\"idLabels\":\"\"}", handler.Requests[1].Body);
+    }
+
+    [Fact]
+    public async Task GetBoardLabelsAsync_ParsesLabels_AndRaisesTheDefaultLimit()
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("GET", "/1/boards/b1/labels", (200, """[ { "id": "lb1", "name": "Bug", "color": "red" }, { "id": "lb2", "name": "", "color": null } ]"""));
+
+        var labels = await service.GetBoardLabelsAsync("b1");
+
+        Assert.Equal(["Bug", "label"], labels.Select(l => l.DisplayText));
+        Assert.Contains("limit=1000", Assert.Single(handler.Requests).Url);
+    }
+
+    [Fact]
+    public async Task GetCardAsync_RequestsDescAndLabels()
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("GET", "/1/cards/c1", (200, """{ "id": "c1", "name": "Card", "desc": "Text", "idBoard": "b1", "labels": [ { "id": "lb1", "name": "Bug" } ] }"""));
+
+        var card = await service.GetCardAsync("c1");
+
+        Assert.Equal("Text", card!.Desc);
+        Assert.Equal("lb1", Assert.Single(card.Labels).Id);
+        var url = Assert.Single(handler.Requests).Url;
+        Assert.Contains("desc", url);
+        Assert.Contains("labels", url);
     }
 
     [Fact]

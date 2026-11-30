@@ -25,9 +25,12 @@ namespace CardsExtension.Services;
 ///   GET  /1/members/me/boards           → List of CardsBoard
 ///   GET  /1/boards/{id}/lists           → List of CardsList
 ///   GET  /1/lists/{id}/cards            → List of CardsCard
+///   GET  /1/boards/{id}/cards           → List of CardsCard (main-search index)
 ///   GET  /1/search?query=…&modelTypes=cards → CardsSearchResult
 ///   POST /1/cards                       → CardsCard (create)
 ///   PUT  /1/cards/{id}                  → move / archive / mark complete
+///   POST /1/lists                       → CardsList (create)
+///   PUT  /1/lists/{id}                  → move / archive a list
 /// </summary>
 // CA1001 (reported on the type): the test-constructor HttpClient is
 // intentionally not disposed by CardsService - it lives for the duration of
@@ -79,6 +82,12 @@ internal sealed class CardsService
     public bool IsConfigured => AuthService.Instance.IsAuthenticated;
 #pragma warning restore CA1822
 
+    /// <summary>
+    /// Raised after a successful write to boards, lists or cards (comments excluded),
+    /// on the thread that made the request.
+    /// </summary>
+    public event Action? DataChanged;
+
     // ── Authenticated request helpers ───────────────────────────────────────
 
     /// <summary>
@@ -92,7 +101,7 @@ internal sealed class CardsService
 
         using var request = new HttpRequestMessage(method, url);
         request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
-        return await _http.SendAsync(request, ct).ConfigureAwait(false);
+        return OnResponse(method, url, await _http.SendAsync(request, ct).ConfigureAwait(false));
     }
 
     /// <summary>
@@ -110,7 +119,16 @@ internal sealed class CardsService
         using var request = new HttpRequestMessage(method, url);
         request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
         request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
-        return await _http.SendAsync(request, ct).ConfigureAwait(false);
+        return OnResponse(method, url, await _http.SendAsync(request, ct).ConfigureAwait(false));
+    }
+
+    private HttpResponseMessage OnResponse(HttpMethod method, string url, HttpResponseMessage response)
+    {
+        // Comment endpoints are /cards/{id}/actions/comments and /actions/{id}.
+        if (method != HttpMethod.Get && response.IsSuccessStatusCode && !url.Contains("/actions/", StringComparison.Ordinal))
+            DataChanged?.Invoke();
+
+        return response;
     }
 
     /// <summary>
@@ -162,6 +180,16 @@ internal sealed class CardsService
         return JsonSerializer.Deserialize(json, CardsJsonContext.Default.ListCardsBoard) ?? [];
     }
 
+    /// <summary>
+    /// Returns all boards visible to the member, each with its open lists, in one request.
+    /// </summary>
+    public async Task<List<CardsBoard>> GetBoardsWithListsAsync(CancellationToken ct = default)
+    {
+        var url = $"{BaseUrl}/members/me/boards?fields=name,url,shortUrl,closed&lists=open&list_fields=name,idBoard,closed";
+        var json = await GetStringAuthAsync(url, ct).ConfigureAwait(false);
+        return JsonSerializer.Deserialize(json, CardsJsonContext.Default.ListCardsBoard) ?? [];
+    }
+
     // ── GET /1/boards/{id}/lists ────────────────────────────────────────────
 
     /// <summary>
@@ -187,6 +215,46 @@ internal sealed class CardsService
         // Added "pos" - verified: pos is a numeric float used for card ordering; needed for move-up/down.
         var fields = "name,desc,idList,idBoard,due,dueComplete,closed,shortUrl,url,labels,pos";
         var url = $"{BaseUrl}/lists/{listId}/cards?filter=open&fields={fields}";
+        var json = await GetStringAuthAsync(url, ct).ConfigureAwait(false);
+        return JsonSerializer.Deserialize(json, CardsJsonContext.Default.ListCardsCard) ?? [];
+    }
+
+    // ── GET /1/boards/{id}/labels - Labels of a board ───────────────────────
+
+    /// <summary>
+    /// Returns every label defined on a board, for the Edit card label picker.
+    /// Endpoint: GET /1/boards/{boardId}/labels (the default limit is 50, so a higher one is sent).
+    /// </summary>
+    public async Task<List<CardsLabel>> GetBoardLabelsAsync(string boardId, CancellationToken ct = default)
+    {
+        var url = $"{BaseUrl}/boards/{Uri.EscapeDataString(boardId)}/labels?fields=name,color&limit=1000";
+        var json = await GetStringAuthAsync(url, ct).ConfigureAwait(false);
+        return JsonSerializer.Deserialize(json, CardsJsonContext.Default.ListCardsLabel) ?? [];
+    }
+
+    // ── GET /1/cards/{id} - One card ────────────────────────────────────────
+
+    /// <summary>
+    /// Returns a card's current title, description and labels.
+    /// Endpoint: GET /1/cards/{cardId}?fields=…
+    /// </summary>
+    public async Task<CardsCard?> GetCardAsync(string cardId, CancellationToken ct = default)
+    {
+        var url = $"{BaseUrl}/cards/{Uri.EscapeDataString(cardId)}?fields=name,desc,idList,idBoard,labels";
+        var json = await GetStringAuthAsync(url, ct).ConfigureAwait(false);
+        return JsonSerializer.Deserialize(json, CardsJsonContext.Default.CardsCard);
+    }
+
+    // ── GET /1/boards/{id}/cards - All open cards on a board ────────────────
+
+    /// <summary>
+    /// Returns all open cards on a board, for the main-search index.
+    /// Endpoint: GET /1/boards/{boardId}/cards?filter=open
+    /// </summary>
+    public async Task<List<CardsCard>> GetBoardCardsAsync(string boardId, CancellationToken ct = default)
+    {
+        var fields = "name,desc,idList,idBoard,due,dueComplete,closed,shortUrl,url,pos";
+        var url = $"{BaseUrl}/boards/{Uri.EscapeDataString(boardId)}/cards?filter=open&fields={fields}";
         var json = await GetStringAuthAsync(url, ct).ConfigureAwait(false);
         return JsonSerializer.Deserialize(json, CardsJsonContext.Default.ListCardsCard) ?? [];
     }
@@ -222,7 +290,7 @@ internal sealed class CardsService
     {
         if (string.IsNullOrWhiteSpace(query)) return [];
         var scopedQuery = $"{(archived ? "is:archived" : "is:open")} {query.Trim()}";
-        var url = $"{BaseUrl}/search?query={Uri.EscapeDataString(scopedQuery)}&partial=true&modelTypes=cards&idBoards={Uri.EscapeDataString(boardId)}&cards_limit=20&card_fields=name,idList,idBoard,due,dueComplete,closed,shortUrl,url,labels,pos";
+        var url = $"{BaseUrl}/search?query={Uri.EscapeDataString(scopedQuery)}&partial=true&modelTypes=cards&idBoards={Uri.EscapeDataString(boardId)}&cards_limit=20&card_fields=name,desc,idList,idBoard,due,dueComplete,closed,shortUrl,url,labels,pos";
         var json = await GetStringAuthAsync(url, ct).ConfigureAwait(false);
         var result = JsonSerializer.Deserialize(json, CardsJsonContext.Default.CardsSearchResult);
         return result?.Cards ?? [];
@@ -290,23 +358,84 @@ internal sealed class CardsService
         response.EnsureSuccessStatusCode();
 
         // The PUT response is the updated card JSON - read back the server pos.
-        // Verified shape: top-level "pos" numeric field (same as GET /1/cards).
         var json = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        double? serverPos = null;
+        return ReadPos(json);
+    }
+
+    /// <summary>The top-level numeric "pos" of a PUT response, or NaN when the body has none.</summary>
+    private static double ReadPos(string json)
+    {
         try
         {
             using var doc = System.Text.Json.JsonDocument.Parse(json);
             if (doc.RootElement.TryGetProperty("pos", out var posEl) && posEl.ValueKind == System.Text.Json.JsonValueKind.Number)
             {
-                serverPos = posEl.GetDouble();
+                return posEl.GetDouble();
             }
         }
         catch (System.Text.Json.JsonException)
         {
-            // Non-JSON body - leave serverPos null; callers fall back to requested value.
+            // Non-JSON body - callers fall back to the requested value.
         }
 
-        return serverPos ?? double.NaN;
+        return double.NaN;
+    }
+
+    // ── POST /1/lists - Create list ─────────────────────────────────────────
+
+    /// <summary>
+    /// Creates an open list on a board.
+    /// Endpoint: POST /1/lists with a JSON body { name, idBoard, pos }.
+    /// </summary>
+    public async Task<CardsList?> CreateListAsync(string boardId, string name, string pos = "bottom", CancellationToken ct = default)
+    {
+        var body = new JsonObject
+        {
+            ["name"] = name,
+            ["idBoard"] = boardId,
+            ["pos"] = pos,
+        };
+        using var response = await SendAuthJsonAsync($"{BaseUrl}/lists", HttpMethod.Post, body, ct).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        var json = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        return JsonSerializer.Deserialize(json, CardsJsonContext.Default.CardsList);
+    }
+
+    // ── PUT /1/lists/{id}?pos=… - Update list position ──────────────────────
+
+    /// <summary>
+    /// Moves a list on its board. pos accepts "top", "bottom", or a positive number.
+    /// Returns the server-assigned pos, or NaN when the response has none.
+    /// </summary>
+    public async Task<double> UpdateListPositionAsync(string listId, string pos, CancellationToken ct = default)
+    {
+        var url = $"{BaseUrl}/lists/{Uri.EscapeDataString(listId)}?pos={Uri.EscapeDataString(pos)}";
+        using var response = await SendAuthAsync(url, HttpMethod.Put, ct).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        var json = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        return ReadPos(json);
+    }
+
+    // ── PUT /1/lists/{id}?closed=true - Archive list ────────────────────────
+
+    /// <summary>
+    /// Archives a list together with its cards. Trello has no API to delete a list.
+    /// </summary>
+    public async Task ArchiveListAsync(string listId, CancellationToken ct = default)
+    {
+        var url = $"{BaseUrl}/lists/{Uri.EscapeDataString(listId)}?closed=true";
+        using var response = await SendAuthAsync(url, HttpMethod.Put, ct).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+    }
+
+    // ── PUT /1/lists/{id} - Rename list ─────────────────────────────────────
+
+    /// <summary>Renames a list. Endpoint: PUT /1/lists/{id} with a JSON body { name }.</summary>
+    public async Task RenameListAsync(string listId, string name, CancellationToken ct = default)
+    {
+        var body = new JsonObject { ["name"] = name };
+        using var response = await SendAuthJsonAsync($"{BaseUrl}/lists/{Uri.EscapeDataString(listId)}", HttpMethod.Put, body, ct).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
     }
 
     // ── PUT /1/cards/{id} - Move card ───────────────────────────────────────
@@ -332,6 +461,18 @@ internal sealed class CardsService
     public async Task ArchiveCardAsync(string cardId, CancellationToken ct = default)
     {
         var url = $"{BaseUrl}/cards/{cardId}?closed=true";
+        using var response = await SendAuthAsync(url, HttpMethod.Put, ct).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+    }
+
+    // ── PUT /1/cards/{id}?closed=false - Unarchive ──────────────────────────
+
+    /// <summary>
+    /// Restores an archived card to its list.
+    /// </summary>
+    public async Task UnarchiveCardAsync(string cardId, CancellationToken ct = default)
+    {
+        var url = $"{BaseUrl}/cards/{cardId}?closed=false";
         using var response = await SendAuthAsync(url, HttpMethod.Put, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
     }
@@ -371,13 +512,15 @@ internal sealed class CardsService
     /// fields you want to change is the documented pattern, and the docs allow
     /// query parameters to be replaced by a JSON body. desc may be an
     /// intentional empty string to clear the description.)
+    /// labelIds replaces the card's whole label set, as a comma-separated idLabels; an empty list removes all labels.
     /// A null argument is omitted from the body (field left unchanged).
     /// </summary>
-    public async Task UpdateCardAsync(string cardId, string? name, string? desc, CancellationToken ct = default)
+    public async Task UpdateCardAsync(string cardId, string? name, string? desc, IReadOnlyList<string>? labelIds = null, CancellationToken ct = default)
     {
         var body = new JsonObject();
         if (name is not null) body["name"] = name;
         if (desc is not null) body["desc"] = desc;
+        if (labelIds is not null) body["idLabels"] = string.Join(',', labelIds);
         if (body.Count == 0) return;
 
         using var response = await SendAuthJsonAsync($"{BaseUrl}/cards/{cardId}", HttpMethod.Put, body, ct).ConfigureAwait(false);

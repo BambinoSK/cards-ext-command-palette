@@ -36,7 +36,7 @@ Those services have their own privacy policies (Atlassian and Trello). Nothing i
 - **Sign-in tokens** (access and refresh token): in Windows Credential Locker, the same protected store Windows uses for other app credentials. They are never written to a plain file and never leave your PC except to authenticate with Atlassian and Trello.
 - **Preferences** (for example new card position, label colors, which card details to load): in a small local `settings.json` in the extension's own settings folder. It contains no Trello content.
 - **Pinned boards and lists**: Command Palette stores these itself, as identifiers, in its own settings.
-- **Board, list and card content**: loaded from Trello when you open a page and kept in memory while the extension runs. The extension does not write it to disk.
+- **Board, list and card content**: loaded from Trello when you open a page, or in the background when you type in the main Command Palette search (to find matching boards, lists and cards), and kept in memory while the extension runs. The extension does not write it to disk.
 
 ## Sign-in on your PC
 

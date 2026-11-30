@@ -12,7 +12,7 @@ namespace CardsExtension.Pages;
 /// Per-card action menu.
 /// Actions: Open in browser | Copy URL | Copy to… (sub-page) | Move up | Move down |
 ///          Move to… (sub-page) | Mark complete | Archive
-/// Navigated to from CardsPage when a card is selected.
+/// Opened from a card result in the main Command Palette search (BoardListFallbackItem).
 /// "Copy to…" navigates to CopyCardPage which lists all lists on the board (including current).
 /// "Move to…" navigates to MoveCardPage which lists all other lists on the board.
 /// "Move up"/"Move down" reposition the card within its current list using fractional pos.
@@ -31,7 +31,12 @@ internal sealed partial class CardActionsPage : ListPage
         _cardsService = cardsService;
         _allLists = allLists;
         _orderedCards = orderedCards;
-        _onActionCompleted = onActionCompleted;
+        // Rebuilds the rows so toggles such as "Mark as complete" follow the card's new state.
+        _onActionCompleted = () =>
+        {
+            onActionCompleted();
+            RaiseItemsChanged();
+        };
 
         Icon = new IconInfo("\uE8A1"); // PreviewLink
         Title = card.Name;
@@ -67,12 +72,12 @@ internal sealed partial class CardActionsPage : ListPage
             });
         }
 
-        // ── Edit card - navigates to EditCardPage (Adaptive Card form with title + description, single PUT) ──
+        // ── Edit card - navigates to EditCardPage (Adaptive Card form with title, description and labels, single PUT) ──
         var editCardPage = new EditCardPage(_cardsService, _card, _onActionCompleted);
         items.Add(new ListItem(editCardPage)
         {
             Title = "Edit card",
-            Subtitle = "Edit title and description",
+            Subtitle = "Edit title, description and labels",
             Icon = new IconInfo("\uE8AC"), // Rename
         });
 

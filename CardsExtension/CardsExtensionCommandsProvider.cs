@@ -13,6 +13,8 @@ namespace CardsExtension;
 /// TopLevelCommands(): returns the single board-list entry.
 ///   MoreCommands on the top-level item exposes the Settings page.
 ///
+/// FallbackCommands(): boards and lists matching the main search text (BoardListFallbackItem).
+///
 /// Settings:
 ///   Wired via CommandProvider.Settings = _settingsManager.Settings.
 ///   The settings page is automatically accessible in the CmdPal extension manager.
@@ -34,6 +36,7 @@ public partial class CardsExtensionCommandsProvider : CommandProvider
     private readonly CardsSettingsManager _settingsManager = CardsSettingsManager.Instance;
     private readonly BoardListPage _boardListPage;
     private readonly ICommandItem[] _commands;
+    private readonly IFallbackCommandItem[] _fallbacks;
 
     public CardsExtensionCommandsProvider()
     {
@@ -60,10 +63,20 @@ public partial class CardsExtensionCommandsProvider : CommandProvider
             },
         ];
 
+        var boardIndex = new BoardIndex(_cardsService);
+        Auth.AuthService.SignedOut += boardIndex.Clear;
+        _fallbacks = new IFallbackCommandItem[BoardListFallbackItem.Count];
+        for (var rank = 0; rank < _fallbacks.Length; rank++)
+        {
+            _fallbacks[rank] = new BoardListFallbackItem(_cardsService, boardIndex, rank);
+        }
+
         Settings = _settingsManager.Settings;
     }
 
     public override ICommandItem[] TopLevelCommands() => _commands;
+
+    public override IFallbackCommandItem[] FallbackCommands() => _fallbacks;
 
     /// <summary>
     /// Enables the host's built-in Pin mechanism for nested commands.

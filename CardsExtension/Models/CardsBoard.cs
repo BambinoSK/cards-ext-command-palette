@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Text.Json.Serialization;
 
 namespace CardsExtension.Models;
@@ -26,4 +27,8 @@ internal sealed class CardsBoard
     /// <summary>True when the board is archived/closed.</summary>
     [JsonPropertyName("closed")]
     public bool Closed { get; init; }
+
+    /// <summary>Open lists, only present when the request asks for lists=open.</summary>
+    [JsonPropertyName("lists")]
+    public List<CardsList>? Lists { get; init; }
 }

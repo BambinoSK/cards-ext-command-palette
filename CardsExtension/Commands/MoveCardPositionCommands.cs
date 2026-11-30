@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using CardsExtension.Helpers;
 using CardsExtension.Models;
 using CardsExtension.Services;
 using Microsoft.CommandPalette.Extensions;
@@ -13,12 +13,7 @@ namespace CardsExtension.Commands;
 
 /// <summary>
 /// Moves a card up (toward the top) by exactly one position within its list.
-/// Verified: API uses fractional indexing for card positions (pos field).
-/// The new pos is the midpoint of the destination slot - strictly between the
-/// card two above and the card directly above - so the card always lands
-/// exactly one position up, regardless of gap size. If the destination is the
-/// absolute top slot, sends pos="top" and lets assign the definitive pos.
-/// API auto-renumbers positions when cards get too close to represent.
+/// The target pos comes from <see cref="MovePosition"/>.
 /// </summary>
 internal sealed partial class MoveCardUpCommand : InvokableCommand
 {
@@ -61,33 +56,7 @@ internal sealed partial class MoveCardUpCommand : InvokableCommand
             return CommandResult.KeepOpen();
         }
 
-        string newPos;
-        double newPosNumeric;
-
-        if (currentIndex <= 1)
-        {
-            // Destination is the ABSOLUTE TOP slot (index 0 or 1). There is no
-            // card two above to midpoint against - use API's documented
-            // pos="top" and let the server assign the definitive pos.
-            newPos = "top";
-            // Placeholder for local sort until the next reload: anything
-            // strictly below the current first card. The server-assigned pos
-            // (from the PUT response) overrides this immediately after.
-            newPosNumeric = sortedCards[0].Pos - 1.0;
-        }
-        else
-        {
-            // To move UP one position, the card must land strictly between the
-            // card two above (currentIndex-2) and the card directly above
-            // (currentIndex-1). The midpoint of the destination slot is always
-            // strictly inside it → exactly one position up, regardless of gap
-            // size. (A fixed delta like pos-1.0 overshoots small gaps → the
-            // server assigns a distant pos → move-by-2.)
-            var cardTwoAbovePos = sortedCards[currentIndex - 2].Pos;
-            var cardAbovePos = sortedCards[currentIndex - 1].Pos;
-            newPosNumeric = (cardTwoAbovePos + cardAbovePos) / 2.0;
-            newPos = newPosNumeric.ToString("R", CultureInfo.InvariantCulture);
-        }
+        var (newPos, newPosNumeric) = MovePosition.Up(sortedCards.Select(c => c.Pos).ToList(), currentIndex);
 
         Task.Run(async () =>
         {
@@ -116,12 +85,7 @@ internal sealed partial class MoveCardUpCommand : InvokableCommand
 
 /// <summary>
 /// Moves a card down (toward the bottom) by exactly one position within its list.
-/// Verified: API uses fractional indexing for card positions (pos field).
-/// The new pos is the midpoint of the destination slot - strictly between the
-/// card directly below and the card two below - so the card always lands
-/// exactly one position down, regardless of gap size. If the destination is the
-/// absolute bottom slot, sends pos="bottom" and lets API assign the definitive pos.
-/// API auto-renumbers positions when cards get too close to represent.
+/// The target pos comes from <see cref="MovePosition"/>.
 /// </summary>
 internal sealed partial class MoveCardDownCommand : InvokableCommand
 {
@@ -164,34 +128,7 @@ internal sealed partial class MoveCardDownCommand : InvokableCommand
             return CommandResult.KeepOpen();
         }
 
-        string newPos;
-        double newPosNumeric;
-
-        if (currentIndex >= sortedCards.Count - 2)
-        {
-            // Destination is the ABSOLUTE BOTTOM slot (last or second-to-last
-            // index). There is no card two below to midpoint against - use
-            // API's documented pos="bottom" and let the server assign the
-            // definitive pos.
-            newPos = "bottom";
-            // Placeholder for local sort until the next reload: anything
-            // strictly above the current last card. The server-assigned pos
-            // (from the PUT response) overrides this immediately after.
-            newPosNumeric = sortedCards[^1].Pos + 1.0;
-        }
-        else
-        {
-            // To move DOWN one position, the card must land strictly between the
-            // card directly below (currentIndex+1) and the card two below
-            // (currentIndex+2). The midpoint of the destination slot is always
-            // strictly inside it → exactly one position down, regardless of gap
-            // size. (A fixed delta like pos+1.0 overshoots small gaps → the
-            // server assigns a distant pos → move-by-2.)
-            var cardBelowPos = sortedCards[currentIndex + 1].Pos;
-            var cardTwoBelowPos = sortedCards[currentIndex + 2].Pos;
-            newPosNumeric = (cardBelowPos + cardTwoBelowPos) / 2.0;
-            newPos = newPosNumeric.ToString("R", CultureInfo.InvariantCulture);
-        }
+        var (newPos, newPosNumeric) = MovePosition.Down(sortedCards.Select(c => c.Pos).ToList(), currentIndex);
 
         Task.Run(async () =>
         {

@@ -696,18 +696,11 @@ internal sealed partial class CardsPage : DynamicListPage, IDisposable
     ///   Position 0 (Enter)      = Mark complete / incomplete
     ///   Position 1 (Ctrl+Enter) = Open in browser
     /// Separators do NOT count as positions for Enter/Ctrl+Enter.
-    /// RequestedShortcut rules (verified against host source + #48725):
-    ///   - OK for idempotent InvokableCommands (KeepOpen): Ctrl+Up/Down move,
-    ///     Ctrl+R refresh - double invocation (see below) is harmless.
-    ///   - NEVER for commands that navigate to a Page: the host handles
-    ///     TryCommandKeybindingMessage in BOTH ContextMenu and CommandBar
-    ///     (unfixed: PowerToys #48725, Needs-Triage), so a shortcut→page
-    ///     action pushes the page TWICE - user needs two Esc / Save's GoBack
-    ///     only pops one duplicate. This bit Ctrl+E for "Edit card…" once;
-    ///     do not re-add it for any page navigation until #48725 is fixed.
+    /// Shortcuts on commands that open a page need PowerToys 0.101 or later:
+    /// older hosts handle the chord twice and open the page twice (PowerToys #48725).
     /// ShowDetails = true → detail panel opens automatically on card focus.
     /// </summary>
-    private IContextItem[] BuildMoreCommands(CardsCard card)
+    internal IContextItem[] BuildMoreCommands(CardsCard card)
     {
         var cmds = new List<IContextItem>();
 
@@ -738,6 +731,7 @@ internal sealed partial class CardsPage : DynamicListPage, IDisposable
             cmds.Add(new CommandContextItem(new OpenUrlCommand(card.ShortUrl))
             {
                 Title = "Open in browser",
+                RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.O),
             });
         }
 
@@ -746,6 +740,7 @@ internal sealed partial class CardsPage : DynamicListPage, IDisposable
             cmds.Add(new CommandContextItem(new CopyTextCommand(card.ShortUrl))
             {
                 Title = "Copy card URL",
+                RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.C),
             });
         }
 
@@ -772,27 +767,26 @@ internal sealed partial class CardsPage : DynamicListPage, IDisposable
         cmds.Add(new CommandContextItem(moveCardPage)
         {
             Title = "Move to…",
+            RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.M),
         });
 
         var copyCardPage = new CopyCardPage(card, _cardsService, _allListsOnBoard, LoadCardsInBackground);
         cmds.Add(new CommandContextItem(copyCardPage)
         {
             Title = "Copy to…",
+            RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.M),
         });
 
-        // NO RequestedShortcut here: EditCardPage is a page navigation, and
-        // shortcut→page actions double-push the page onto the nav stack
-        // (unfixed host bug PowerToys #48725 - TryCommandKeybindingMessage
-        // handled by both ContextMenu and CommandBar). Ctrl+E was tried and
-        // reverted for exactly this reason. See BuildMoreCommands doc header.
         cmds.Add(new CommandContextItem(new EditCardPage(_cardsService, card, LoadCardsInBackground))
         {
             Title = "Edit card…",
+            RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.E),
         });
 
         cmds.Add(new CommandContextItem(new AddCommentPage(_cardsService, card, LoadCardsInBackground))
         {
             Title = "Add comment…",
+            RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.N),
         });
 
         // ── Comments - list + edit/delete ────────────────────────────────────
@@ -802,6 +796,7 @@ internal sealed partial class CardsPage : DynamicListPage, IDisposable
         cmds.Add(new CommandContextItem(new CardCommentsPage(_cardsService, card))
         {
             Title = "Show comments",
+            RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.O),
         });
 
         // ── Destructive ──────────────────────────────────────────────────────
@@ -816,6 +811,7 @@ internal sealed partial class CardsPage : DynamicListPage, IDisposable
         {
             Title = "Archive card",
             IsCritical = true,
+            RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.Delete),
         });
 
         // ── List-level action ───────────────────────────────────────────────
@@ -1135,7 +1131,7 @@ internal sealed partial class CardsPage : DynamicListPage, IDisposable
 
     // ── Tag building ─────────────────────────────────────────────────────────
 
-    private static Tag[] BuildTags(CardsCard card, int maxVisible)
+    internal static Tag[] BuildTags(CardsCard card, int maxVisible)
     {
         if (card.Labels == null || card.Labels.Count == 0) return [];
 

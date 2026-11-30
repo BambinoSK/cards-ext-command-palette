@@ -9,6 +9,7 @@ using CardsExtension.Models;
 using CardsExtension.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
+using Windows.System;
 
 namespace CardsExtension.Pages;
 
@@ -255,9 +256,8 @@ internal sealed partial class CardCommentsPage : DynamicListPage
     /// The destructive Delete sits after a separator (never on a shortcut slot)
     /// and is offered for my comments only - API 401s edit/delete for anyone
     /// but the creator.
-    /// Do NOT use RequestedShortcut - known double-nav bug (#48725).
     /// </summary>
-    private IContextItem[] BuildCommentMoreCommands(CardsComment comment)
+    internal IContextItem[] BuildCommentMoreCommands(CardsComment comment)
     {
         var cmds = new List<IContextItem>();
         var mine = IsMyComment(comment);
@@ -275,6 +275,7 @@ internal sealed partial class CardCommentsPage : DynamicListPage
             cmds.Add(new CommandContextItem(new EditCommentPage(_cardsService, comment, _card.Name, LoadCommentsInBackground))
             {
                 Title = "Edit comment…",
+                RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.E),
             });
         }
 
@@ -283,6 +284,7 @@ internal sealed partial class CardCommentsPage : DynamicListPage
         cmds.Add(new CommandContextItem(new CopyTextCommand(comment.Text))
         {
             Title = "Copy comment text",
+            RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.C),
         });
 
         // ── Destructive ──────────────────────────────────────────────────────
@@ -296,6 +298,7 @@ internal sealed partial class CardCommentsPage : DynamicListPage
             {
                 Title = "Delete comment",
                 IsCritical = true,
+                RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.Delete),
             });
         }
 
@@ -313,6 +316,7 @@ internal sealed partial class CardCommentsPage : DynamicListPage
         {
             Title = "Refresh comments",
             Icon = new IconInfo("\uE72C"), // Refresh
+            RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.R),
         });
 
         return [.. cmds];

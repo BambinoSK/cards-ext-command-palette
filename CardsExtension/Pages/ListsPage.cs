@@ -1,18 +1,24 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using CardsExtension.Auth;
+using CardsExtension.Commands;
 using CardsExtension.Models;
 using CardsExtension.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
+using Windows.System;
 
 namespace CardsExtension.Pages;
 
 /// <summary>
 /// Shows all open lists (columns) on a board.
-/// Selecting a list navigates to CardsPage for that list.
+/// Selecting a list navigates to CardsPage for that list. Typing a name that
+/// is not an existing list offers to create it; each list's Ctrl+K menu renames
+/// it, moves it up or down and archives it.
 ///
 /// Each CardsPage is given a stable Id = "cards.list.{listId}" so that
 /// Command Palette's built-in Pin mechanism can resolve it via
@@ -33,6 +39,13 @@ internal sealed partial class ListsPage : DynamicListPage
     private DateTime _lastLoadTime = DateTime.MinValue;
     private static readonly TimeSpan StaleThreshold = TimeSpan.FromSeconds(30);
 
+    // The host's IncrementalRefresh sentinel: re-render without moving the selection.
+    private const int KeepSelection = -2;
+
+    private readonly ConcurrentDictionary<string, (ListItem Item, int Version)> _itemCache = new();
+    // Bumped by every load, so cached rows rebuild their commands against the new lists.
+    private int _listsVersion;
+
     private static readonly IconInfo CardsIcon = IconHelpers.FromRelativePaths(@"Assets\StoreLogo.png", @"Assets\StoreLogo.png");
 
     public ListsPage(CardsService cardsService, CardsBoard board)
@@ -43,7 +56,7 @@ internal sealed partial class ListsPage : DynamicListPage
         Icon = CardsIcon;
         Title = board.Name;
         Name = "Open";
-        PlaceholderText = "Search lists…";
+        PlaceholderText = "Search lists or type name to create…";
         ShowDetails = false;
 
         // Deliberately NO LoadListsInBackground() here: BoardListPage.GetItems
@@ -113,48 +126,115 @@ internal sealed partial class ListsPage : DynamicListPage
         var search = SearchText?.Trim() ?? string.Empty;
         var items = new List<IListItem>();
 
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            items.Add(new ListItem(new CreateListCommand(_cardsService, _board.Id, search, OnListCreated))
+            {
+                Title = $"Create list \"{search}\"",
+                Subtitle = $"Add new list to \"{_board.Name}\"",
+                Icon = new IconInfo("\uE710"), // Add
+            });
+        }
+
+        var version = Volatile.Read(ref _listsVersion);
         foreach (var list in _lists)
         {
             if (!string.IsNullOrEmpty(search) && !list.Name.Contains(search, StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            // Each CardsPage gets a stable Id so the Command Palette host's built-in
-            // Pin mechanism can call GetCommandItem(id) to restore the pinned entry.
-            // Id encodes list name and board name so GetCommandItem can display them
-            // correctly. Names are URL-encoded so a name containing '|' cannot
-            // corrupt the id|name|board split.
-            // Format: "cards.list.{listId}|{listName}|{boardName}"
-            var cardsPage = new CardsPage(_cardsService, list, _lists);
-            cardsPage.Id = $"cards.list.{list.Id}|{CardsExtensionCommandsProvider.EncodeIdName(list.Name)}|{CardsExtensionCommandsProvider.EncodeIdName(_board.Name)}";
-
-            // "Search cards" actions - appear in the More (Ctrl+K) menu.
-            // Two separate pages: one for open cards, one for archived cards.
-            // Both use GET /1/search?query=…&idBoards={boardId} with an
-            // is:open / is:archived operator in the query.
-            var searchCardsPage = new SearchCardsPage(_cardsService, _board, searchArchived: false);
-            var searchArchivedCardsPage = new SearchCardsPage(_cardsService, _board, searchArchived: true);
-
-            items.Add(new ListItem(cardsPage)
-            {
-                Title = list.Name,
-                Icon = new IconInfo("\uE8FD"), // BulletedList
-                MoreCommands =
-                [
-                    new CommandContextItem(searchCardsPage)
-                    {
-                        Title = "Search cards on this board",
-                        Icon = new IconInfo("\uE721"), // Search icon
-                    },
-                    new CommandContextItem(searchArchivedCardsPage)
-                    {
-                        Title = "Search archived cards on this board",
-                        Icon = new IconInfo("\uE74D"), // Delete/Archive icon
-                    },
-                ],
-            });
+            items.Add(GetListItem(list, version));
         }
 
         return [.. items];
+    }
+
+    /// <summary>
+    /// The row for a list. The host keeps the selection on a row only while the same
+    /// ListItem instance comes back, so rows are reused across renders (a Move up / down
+    /// reorders them) and only their commands are rebuilt after each reload.
+    /// </summary>
+    internal ListItem GetListItem(CardsList list, int version)
+    {
+        var found = _itemCache.TryGetValue(list.Id, out var cached);
+        if (found && cached.Version == version)
+            return cached.Item;
+
+        var item = found ? cached.Item : new ListItem(new NoOpCommand());
+
+        // Each CardsPage gets a stable Id so the Command Palette host's built-in
+        // Pin mechanism can call GetCommandItem(id) to restore the pinned entry.
+        // Id encodes list name and board name so GetCommandItem can display them
+        // correctly. Names are URL-encoded so a name containing '|' cannot
+        // corrupt the id|name|board split.
+        // Format: "cards.list.{listId}|{listName}|{boardName}"
+        var cardsPage = new CardsPage(_cardsService, list, _lists);
+        cardsPage.Id = $"cards.list.{list.Id}|{CardsExtensionCommandsProvider.EncodeIdName(list.Name)}|{CardsExtensionCommandsProvider.EncodeIdName(_board.Name)}";
+
+        // "Search cards" actions - appear in the More (Ctrl+K) menu.
+        // Two separate pages: one for open cards, one for archived cards.
+        // Both use GET /1/search?query=…&idBoards={boardId} with an
+        // is:open / is:archived operator in the query.
+        var searchCardsPage = new SearchCardsPage(_cardsService, _board, _lists, searchArchived: false);
+        var searchArchivedCardsPage = new SearchCardsPage(_cardsService, _board, _lists, searchArchived: true);
+
+        item.Command = cardsPage;
+        item.Title = list.Name;
+        item.Icon = new IconInfo("\uE8FD"); // BulletedList
+        item.MoreCommands =
+        [
+            new CommandContextItem(searchCardsPage)
+            {
+                Title = "Search cards on this board",
+                Icon = new IconInfo("\uE721"), // Search icon
+                RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.F),
+            },
+            new CommandContextItem(searchArchivedCardsPage)
+            {
+                Title = "Search archived cards on this board",
+                Icon = new IconInfo("\uE74D"), // Delete/Archive icon
+                RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.F),
+            },
+            new Separator(),
+            new CommandContextItem(new RenameListPage(_cardsService, list, LoadListsInBackground))
+            {
+                Title = "Rename list",
+                RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.E),
+            },
+            new CommandContextItem(new MoveListCommand(_cardsService, list, () => _lists, up: true, OnListMoved))
+            {
+                Title = "Move up",
+                RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.Up),
+            },
+            new CommandContextItem(new MoveListCommand(_cardsService, list, () => _lists, up: false, OnListMoved))
+            {
+                Title = "Move down",
+                RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.Down),
+            },
+            new Separator(),
+            new CommandContextItem(new ArchiveListCommand(_cardsService, list, LoadListsInBackground))
+            {
+                Title = "Archive list",
+                IsCritical = true,
+                RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.Delete),
+            },
+        ];
+
+        _itemCache[list.Id] = (item, version);
+        return item;
+    }
+
+    private void OnListCreated()
+    {
+        // The DynamicListPage.SearchText setter does not notify the host, so the search box is synced explicitly.
+        SearchText = string.Empty;
+        OnPropertyChanged(nameof(SearchText));
+        LoadListsInBackground();
+    }
+
+    private void OnListMoved()
+    {
+        _lists = [.. _lists.OrderBy(l => l.Pos)];
+        RaiseItemsChanged(KeepSelection);
     }
 
     private void RetryLoad()
@@ -174,7 +254,14 @@ internal sealed partial class ListsPage : DynamicListPage
         {
             try
             {
-                _lists = await _cardsService.GetListsAsync(_board.Id, CancellationToken.None).ConfigureAwait(false);
+                var lists = await _cardsService.GetListsAsync(_board.Id, CancellationToken.None).ConfigureAwait(false);
+                _lists = [.. lists.OrderBy(l => l.Pos)];
+                Interlocked.Increment(ref _listsVersion);
+                foreach (var goneId in _itemCache.Keys.Where(id => !lists.Any(l => l.Id == id)))
+                {
+                    _itemCache.TryRemove(goneId, out _);
+                }
+
                 _errorMessage = string.Empty;
             }
             catch (Exception ex)

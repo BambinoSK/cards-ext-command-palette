@@ -2,11 +2,13 @@
 // Palette host: the test plays the host by calling GetItems() itself, and the
 // REST API is the StubCardsHandler fake.
 
+using System.Text.Json.Nodes;
 using CardsExtension.Commands;
 using CardsExtension.Models;
 using CardsExtension.Pages;
 using CardsExtension.Services;
 using Microsoft.CommandPalette.Extensions;
+using Microsoft.CommandPalette.Extensions.Toolkit;
 using Xunit;
 
 namespace CardsExtension.Tests;
@@ -67,6 +69,46 @@ public sealed class PageBehaviorTests
 
         // One down from 2nd place = between C (300) and Y (400).
         Assert.EndsWith("/1/cards/b?pos=350", Assert.Single(handler.Requests).Url);
+    }
+
+    [Fact]
+    public async Task MoveListUp_PositionsAgainstTheListsAsTheyAreWhenInvoked()
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("PUT", "/1/lists/b", (200, """{ "id": "b", "pos": 75 }"""));
+
+        var b = new CardsList { Id = "b", Pos = 200 };
+        IReadOnlyList<CardsList> current = [new CardsList { Id = "a", Pos = 100 }, b];
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var command = new MoveListCommand(service, b, () => current, up: true, () => done.TrySetResult());
+
+        // The page reloads: a new list X sits first, and B is a fresh object.
+        var reloadedB = new CardsList { Id = "b", Pos = 200 };
+        current = [new CardsList { Id = "x", Pos = 50 }, new CardsList { Id = "a", Pos = 100 }, reloadedB];
+
+        command.Invoke();
+        await done.Task.WaitAsync(Timeout);
+
+        Assert.EndsWith("/1/lists/b?pos=75", Assert.Single(handler.Requests).Url);
+        Assert.Equal(75, reloadedB.Pos);
+    }
+
+    [Fact]
+    public async Task MoveListDown_FromSecondToLast_SendsBottom()
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("PUT", "/1/lists/b", (200, """{ "id": "b", "pos": 400 }"""));
+
+        var b = new CardsList { Id = "b", Pos = 200 };
+        IReadOnlyList<CardsList> current = [new CardsList { Id = "a", Pos = 100 }, b, new CardsList { Id = "c", Pos = 300 }];
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var command = new MoveListCommand(service, b, () => current, up: false, () => done.TrySetResult());
+
+        command.Invoke();
+        await done.Task.WaitAsync(Timeout);
+
+        Assert.EndsWith("/1/lists/b?pos=bottom", Assert.Single(handler.Requests).Url);
+        Assert.Equal(400, b.Pos);
     }
 
     // ── Failed loads ─────────────────────────────────────────────────────────
@@ -197,5 +239,235 @@ public sealed class PageBehaviorTests
 
         page.SearchText = "zzz";
         Assert.Equal("No matching lists", Titles(page));
+    }
+
+    // ── Edit card labels ─────────────────────────────────────────────────────
+
+    private const string BoardLabelsJson = """
+        [
+            { "id": "lb1", "name": "Bug", "color": "red" },
+            { "id": "lb2", "name": "", "color": "green" },
+            { "id": "lb3", "name": "Feature", "color": null }
+        ]
+        """;
+
+    /// <summary>Opens the page the way the host does: GetContent, then GetContent again on ItemsChanged.</summary>
+    private static async Task<FormContent?> LoadEditForm(EditCardPage page)
+    {
+        var loaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnItemsChanged(object sender, IItemsChangedEventArgs args) => loaded.TrySetResult();
+        page.ItemsChanged += OnItemsChanged;
+        Assert.Empty(page.GetContent()); // the form appears only once loaded
+        await loaded.Task.WaitAsync(Timeout);
+        page.ItemsChanged -= OnItemsChanged;
+        return Assert.Single(page.GetContent()) as FormContent;
+    }
+
+    // Card pages keep one EditCardPage per card, so a reopened form must not keep the last session's state.
+    [Fact]
+    public async Task EditCard_Reopened_LoadsTheCardAfresh()
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("GET", "/1/cards/c1",
+            (200, """{ "id": "c1", "name": "Card", "desc": "", "idBoard": "b1", "labels": [] }"""),
+            (200, """{ "id": "c1", "name": "Card", "desc": "", "idBoard": "b1", "labels": [ { "id": "lb1" } ] }"""));
+        handler.Stub("GET", "/1/boards/b1/labels", (200, BoardLabelsJson), (200, BoardLabelsJson));
+        var page = new EditCardPage(service, CardInBacklog);
+
+        var first = await LoadEditForm(page);
+        ClickLabel(first!, "lb2", desc: "Unsaved draft");
+        var second = await LoadEditForm(page);
+
+        Assert.NotSame(first, second);
+        var data = JsonNode.Parse(second!.DataJson)!;
+        Assert.Equal("", (string?)data["currentDesc"]);
+        Assert.StartsWith("\u2713 ", PillTitles(second)[0]); // lb1 (Bug), now on the card
+        Assert.DoesNotContain("\u2713", PillTitles(second)[2]); // lb2 (Green), only in the dropped draft
+    }
+
+    private static string Inputs(string title, string desc) =>
+        new JsonObject { ["CardTitle"] = title, ["CardDescription"] = desc }.ToJsonString();
+
+    private static ICommandResult ClickLabel(FormContent form, string labelId, string title = "Card", string desc = "") =>
+        form.SubmitForm(Inputs(title, desc), new JsonObject { ["action"] = "toggleLabel", ["labelId"] = labelId }.ToJsonString());
+
+    private static void ClickSave(FormContent form, string title = "Card", string desc = "") =>
+        form.SubmitForm(Inputs(title, desc), """{ "id": "EditCard" }""");
+
+    private static string[] PillTitles(FormContent form)
+    {
+        var data = JsonNode.Parse(form.DataJson)!.AsObject();
+        return [.. Enumerable.Range(0, 3).Select(i => (string)data[$"pillTitle{i}"]!)];
+    }
+
+    [Fact]
+    public async Task EditCard_ShowsABoardLabelPillPerLabel_ByName_WithTheCardsLabelsMarked()
+    {
+        var (service, handler) = MakeService();
+        // The card fetched fresh: the caller's copy (no labels) is stale.
+        handler.Stub("GET", "/1/cards/c1", (200, """{ "id": "c1", "name": "Card", "desc": "", "idBoard": "b1", "labels": [ { "id": "lb3", "name": "Feature" } ] }"""));
+        handler.Stub("GET", "/1/boards/b1/labels", (200, BoardLabelsJson));
+
+        var form = await LoadEditForm(new EditCardPage(service, CardInBacklog));
+
+        Assert.Equal(["\U0001F534 Bug", "\u2713 \U000026AA Feature", "\U0001F7E2 Green"], PillTitles(form!));
+        var data = JsonNode.Parse(form!.DataJson)!;
+        Assert.Equal(["default", "positive", "default"], Enumerable.Range(0, 3).Select(i => (string?)data[$"pillStyle{i}"]));
+        var pills = JsonNode.Parse(form.TemplateJson)!["body"]!.AsArray()
+            .Where(e => (string?)e!["type"] == "ActionSet")
+            .SelectMany(e => e!["actions"]!.AsArray());
+        Assert.Equal(["lb1", "lb3", "lb2"], pills.Select(a => (string?)a!["data"]!["labelId"]));
+    }
+
+    [Fact]
+    public async Task EditCard_ClickingAPill_TogglesIt_AndKeepsWhatWasTyped()
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("GET", "/1/cards/c1", (200, """{ "id": "c1", "name": "Card", "desc": "", "idBoard": "b1", "labels": [] }"""));
+        handler.Stub("GET", "/1/boards/b1/labels", (200, BoardLabelsJson));
+
+        var form = await LoadEditForm(new EditCardPage(service, CardInBacklog));
+        var result = ClickLabel(form!, "lb1", title: "Typed title", desc: "Typed desc");
+
+        Assert.Equal(CommandResultKind.KeepOpen, result.Kind);
+        Assert.StartsWith("\u2713 ", PillTitles(form!)[0]);
+        var data = JsonNode.Parse(form!.DataJson)!;
+        Assert.Equal("Typed title", (string?)data["currentTitle"]);
+        Assert.Equal("Typed desc", (string?)data["currentDesc"]);
+
+        ClickLabel(form, "lb1");
+        Assert.DoesNotContain("\u2713", PillTitles(form)[0]);
+        Assert.DoesNotContain(handler.Requests, r => r.Method == "PUT");
+    }
+
+    [Fact]
+    public async Task EditCard_ChangedLabels_AreSentAsIdLabels_UnchangedTitleAndDescAreNot()
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("GET", "/1/cards/c1", (200, """{ "id": "c1", "name": "Card", "desc": "Text", "idBoard": "b1", "labels": [ { "id": "lb1" } ] }"""));
+        handler.Stub("GET", "/1/boards/b1/labels", (200, BoardLabelsJson));
+        handler.Stub("PUT", "/1/cards/c1", (200, "{}"));
+        var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var form = await LoadEditForm(new EditCardPage(service, CardInBacklog, () => saved.TrySetResult()));
+        ClickLabel(form!, "lb1", desc: "Text");
+        ClickLabel(form!, "lb3", desc: "Text");
+        ClickSave(form!, desc: "Text");
+        await saved.Task.WaitAsync(Timeout);
+
+        Assert.Equal("""{"idLabels":"lb3"}""", handler.Requests.Single(r => r.Method == "PUT").Body);
+    }
+
+    [Fact]
+    public async Task EditCard_RemovingEveryLabel_ClearsTheLabels()
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("GET", "/1/cards/c1", (200, """{ "id": "c1", "name": "Card", "desc": "", "idBoard": "b1", "labels": [ { "id": "lb1" } ] }"""));
+        handler.Stub("GET", "/1/boards/b1/labels", (200, BoardLabelsJson));
+        handler.Stub("PUT", "/1/cards/c1", (200, "{}"));
+        var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var form = await LoadEditForm(new EditCardPage(service, CardInBacklog, () => saved.TrySetResult()));
+        ClickLabel(form!, "lb1");
+        ClickSave(form!);
+        await saved.Task.WaitAsync(Timeout);
+
+        Assert.Equal("""{"idLabels":""}""", handler.Requests.Single(r => r.Method == "PUT").Body);
+    }
+
+    [Fact]
+    public async Task EditCard_LabelsToggledBackToTheStart_SendsNothing()
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("GET", "/1/cards/c1", (200, """{ "id": "c1", "name": "Card", "desc": "", "idBoard": "b1", "labels": [ { "id": "lb1" } ] }"""));
+        handler.Stub("GET", "/1/boards/b1/labels", (200, BoardLabelsJson));
+
+        var form = await LoadEditForm(new EditCardPage(service, CardInBacklog));
+        ClickLabel(form!, "lb2");
+        ClickLabel(form!, "lb2");
+        ClickSave(form!);
+
+        Assert.DoesNotContain(handler.Requests, r => r.Method == "PUT");
+    }
+
+    [Fact]
+    public async Task EditCard_LabelsFailToLoad_FormStillEditsTitle_AndLeavesLabelsAlone()
+    {
+        var (service, handler) = MakeService(); // GET card is not stubbed: it fails
+        handler.Stub("PUT", "/1/cards/c1", (200, "{}"));
+        var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var form = await LoadEditForm(new EditCardPage(service, CardInBacklog, () => saved.TrySetResult()));
+        Assert.DoesNotContain("toggleLabel", form!.TemplateJson);
+        Assert.Contains("Labels could not be loaded", form.TemplateJson);
+
+        ClickSave(form, title: "Renamed");
+        await saved.Task.WaitAsync(Timeout);
+
+        Assert.Equal("""{"name":"Renamed"}""", handler.Requests.Single(r => r.Method == "PUT").Body);
+    }
+
+    // ── Rename list ──────────────────────────────────────────────────────────
+
+    private static readonly CardsList Backlog = new() { Id = "l1", Name = "Backlog", IdBoard = "b1" };
+
+    private static FormContent RenameForm(CardsService service, Action? onCompleted = null) =>
+        (FormContent)new RenameListPage(service, Backlog, onCompleted).GetContent().Single();
+
+    private static string RenameInputs(string name) => new JsonObject { ["ListName"] = name }.ToJsonString();
+
+    [Fact]
+    public async Task RenameList_SendsTheTrimmedName_ThenReloads()
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("PUT", "/1/lists/l1", (200, "{}"));
+        var reloaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var form = RenameForm(service, () => reloaded.TrySetResult());
+        Assert.Equal("Backlog", (string?)JsonNode.Parse(form.DataJson)!["name"]);
+
+        var result = form.SubmitForm(RenameInputs("  Icebox  "));
+        await reloaded.Task.WaitAsync(Timeout);
+
+        Assert.Equal(CommandResultKind.GoBack, result.Kind);
+        Assert.Equal("""{"name":"Icebox"}""", Assert.Single(handler.Requests).Body);
+    }
+
+    [Theory]
+    [InlineData("Backlog", CommandResultKind.GoBack)]
+    [InlineData(" Backlog ", CommandResultKind.GoBack)]
+    [InlineData("   ", CommandResultKind.KeepOpen)]
+    public void RenameList_AnUnchangedOrBlankName_SendsNothing(string name, CommandResultKind expected)
+    {
+        var (service, handler) = MakeService();
+
+        var result = RenameForm(service).SubmitForm(RenameInputs(name));
+
+        Assert.Equal(expected, result.Kind);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public void RenameList_EachOpeningShowsTheListsName_NotAnEarlierDraft()
+    {
+        var (service, _) = MakeService();
+        var page = new RenameListPage(service, Backlog);
+
+        var first = (FormContent)page.GetContent().Single();
+        var second = (FormContent)page.GetContent().Single();
+
+        Assert.NotSame(first, second);
+        Assert.Equal("Backlog", (string?)JsonNode.Parse(second.DataJson)!["name"]);
+    }
+
+    [Theory]
+    [InlineData("Bug", "red", false, "Bug")]
+    [InlineData("Bug", "red", true, "Bug (red)")]
+    [InlineData("Bug", "yellow_light", true, "Bug (subtle yellow)")]
+    [InlineData("", "red_dark", false, "Bold red")]
+    [InlineData("", null, false, "No color")]
+    public void EditCard_LabelTitle_ShowsTheColorOnlyWhenTheNameIsMissingOrShared(string name, string? color, bool shared, string expected)
+    {
+        Assert.Equal(expected, EditCardPage.LabelTitle(new CardsLabel { Name = name, Color = color }, shared));
     }
 }

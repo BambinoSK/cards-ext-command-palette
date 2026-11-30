@@ -21,4 +21,8 @@ internal sealed class CardsList
     /// <summary>True when this list is archived.</summary>
     [JsonPropertyName("closed")]
     public bool Closed { get; init; }
+
+    /// <summary>Position of the list on its board, left to right. Present on GET /1/boards/{id}/lists.</summary>
+    [JsonPropertyName("pos")]
+    public double Pos { get; set; }
 }
