@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Text.Json.Serialization;
 
 namespace CardsExtension.Models;
@@ -25,4 +26,8 @@ internal sealed class CardsList
     /// <summary>Position of the list on its board, left to right. Present on GET /1/boards/{id}/lists.</summary>
     [JsonPropertyName("pos")]
     public double Pos { get; set; }
+
+    /// <summary>The list's open cards, ids only; present when GetListsAsync is asked for them.</summary>
+    [JsonPropertyName("cards")]
+    public List<CardsCard>? Cards { get; init; }
 }

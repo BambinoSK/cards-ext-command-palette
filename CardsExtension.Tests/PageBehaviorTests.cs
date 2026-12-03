@@ -407,6 +407,144 @@ public sealed class PageBehaviorTests
         Assert.Equal("""{"name":"Renamed"}""", handler.Requests.Single(r => r.Method == "PUT").Body);
     }
 
+    // ── Edit card due date and new labels ────────────────────────────────────
+
+    private static void ClickSave(FormContent form, JsonObject inputs) =>
+        form.SubmitForm(inputs.ToJsonString(), """{ "id": "EditCard" }""");
+
+    private static string UtcText(DateTime local) =>
+        local.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ", System.Globalization.CultureInfo.InvariantCulture);
+
+    [Fact]
+    public async Task EditCard_ShowsTheDueDateInLocalTime()
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("GET", "/1/cards/c1", (200, """{ "id": "c1", "name": "Card", "desc": "", "idBoard": "b1", "labels": [], "due": "2026-12-05T14:30:00.000Z" }"""));
+        handler.Stub("GET", "/1/boards/b1/labels", (200, BoardLabelsJson));
+
+        var form = await LoadEditForm(new EditCardPage(service, CardInBacklog));
+
+        var local = new DateTime(2026, 12, 5, 14, 30, 0, DateTimeKind.Utc).ToLocalTime();
+        var data = JsonNode.Parse(form!.DataJson)!;
+        Assert.Equal(local.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), (string?)data["currentDueDate"]);
+        Assert.Equal(local.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture), (string?)data["currentDueTime"]);
+    }
+
+    [Theory]
+    [InlineData("2026-12-05", "09:15", "2026-12-05 09:15")]
+    [InlineData("2026-12-05", "", "2026-12-05 12:00")]
+    public async Task EditCard_ADueDate_IsSentInUtc(string date, string time, string expectedLocal)
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("GET", "/1/cards/c1", (200, """{ "id": "c1", "name": "Card", "desc": "", "idBoard": "b1", "labels": [] }"""));
+        handler.Stub("GET", "/1/boards/b1/labels", (200, BoardLabelsJson));
+        handler.Stub("PUT", "/1/cards/c1", (200, "{}"));
+        var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var form = await LoadEditForm(new EditCardPage(service, CardInBacklog, () => saved.TrySetResult()));
+        ClickSave(form!, new JsonObject { ["CardTitle"] = "Card", ["CardDescription"] = "", ["CardDueDate"] = date, ["CardDueTime"] = time });
+        await saved.Task.WaitAsync(Timeout);
+
+        var local = DateTime.ParseExact(expectedLocal, "yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal($$"""{"due":"{{UtcText(local)}}"}""", handler.Requests.Single(r => r.Method == "PUT").Body);
+    }
+
+    [Fact]
+    public async Task EditCard_ClearingTheDueDate_RemovesIt_AndAnUnchangedOneSendsNothing()
+    {
+        var (service, handler) = MakeService();
+        var cardJson = """{ "id": "c1", "name": "Card", "desc": "", "idBoard": "b1", "labels": [], "due": "2026-12-05T14:30:00.000Z" }""";
+        handler.Stub("GET", "/1/cards/c1", (200, cardJson), (200, cardJson));
+        handler.Stub("GET", "/1/boards/b1/labels", (200, BoardLabelsJson), (200, BoardLabelsJson));
+        handler.Stub("PUT", "/1/cards/c1", (200, "{}"));
+        var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var page = new EditCardPage(service, CardInBacklog, () => saved.TrySetResult());
+
+        var unchanged = await LoadEditForm(page);
+        var data = JsonNode.Parse(unchanged!.DataJson)!;
+        ClickSave(unchanged, new JsonObject { ["CardTitle"] = "Card", ["CardDescription"] = "", ["CardDueDate"] = (string?)data["currentDueDate"], ["CardDueTime"] = (string?)data["currentDueTime"] });
+        Assert.DoesNotContain(handler.Requests, r => r.Method == "PUT");
+
+        var cleared = await LoadEditForm(page);
+        ClickSave(cleared!, new JsonObject { ["CardTitle"] = "Card", ["CardDescription"] = "", ["CardDueDate"] = "", ["CardDueTime"] = "" });
+        await saved.Task.WaitAsync(Timeout);
+
+        Assert.Equal("""{"due":null}""", handler.Requests.Single(r => r.Method == "PUT").Body);
+    }
+
+    [Fact]
+    public async Task EditCard_TogglingAPill_KeepsTheDueDateThatWasTyped()
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("GET", "/1/cards/c1", (200, """{ "id": "c1", "name": "Card", "desc": "", "idBoard": "b1", "labels": [] }"""));
+        handler.Stub("GET", "/1/boards/b1/labels", (200, BoardLabelsJson));
+
+        var form = await LoadEditForm(new EditCardPage(service, CardInBacklog));
+        var inputs = new JsonObject { ["CardTitle"] = "Card", ["CardDescription"] = "", ["CardDueDate"] = "2026-12-05", ["CardDueTime"] = "09:15" };
+        form!.SubmitForm(inputs.ToJsonString(), new JsonObject { ["action"] = "toggleLabel", ["labelId"] = "lb1" }.ToJsonString());
+
+        var data = JsonNode.Parse(form.DataJson)!;
+        Assert.Equal("2026-12-05", (string?)data["currentDueDate"]);
+        Assert.Equal("09:15", (string?)data["currentDueTime"]);
+    }
+
+    [Theory]
+    [InlineData("", "10:00", true, false)]
+    [InlineData("2026-12-05", "", true, true)]
+    [InlineData("05.12.2026", "", false, false)]
+    [InlineData("2026-12-05", "noon", false, false)]
+    public void EditCard_TryReadDue(string date, string time, bool readable, bool hasDue)
+    {
+        Assert.Equal(readable, EditCardPage.TryReadDue(date, time, out var due));
+        Assert.Equal(hasDue, due is not null);
+    }
+
+    // ── Create label ─────────────────────────────────────────────────────────
+
+    private static readonly CardsBoard LabelBoard = new() { Id = "b1", Name = "Board" };
+
+    private static FormContent LabelForm(CardsService service) =>
+        (FormContent)new CreateLabelPage(service, LabelBoard).GetContent().Single();
+
+    [Theory]
+    [InlineData("  Docs ", "sky_dark", """{"name":"Docs","color":"sky_dark","idBoard":"b1"}""")]
+    [InlineData("Plain", "none", """{"name":"Plain","color":null,"idBoard":"b1"}""")]
+    public async Task CreateLabel_PostsTheTrimmedNameAndColor(string name, string color, string expectedBody)
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("POST", "/1/labels", (200, """{ "id": "lb9" }"""));
+
+        var result = LabelForm(service).SubmitForm(new JsonObject { ["LabelName"] = name, ["LabelColor"] = color }.ToJsonString());
+        var deadline = DateTime.UtcNow + Timeout;
+        while (handler.Requests.Count == 0 && DateTime.UtcNow < deadline)
+            await Task.Delay(20);
+
+        Assert.Equal(CommandResultKind.GoBack, result.Kind);
+        Assert.Equal(expectedBody, Assert.Single(handler.Requests).Body);
+    }
+
+    [Fact]
+    public void CreateLabel_ABlankName_KeepsTheFormOpen_AndSendsNothing()
+    {
+        var (service, handler) = MakeService();
+
+        var result = LabelForm(service).SubmitForm(new JsonObject { ["LabelName"] = "  ", ["LabelColor"] = "green" }.ToJsonString());
+
+        Assert.Equal(CommandResultKind.KeepOpen, result.Kind);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public void CreateLabel_OffersEveryTrelloColorInThreeShades_AndNoColor()
+    {
+        var choices = JsonNode.Parse(LabelForm(MakeService().Service).TemplateJson)!["body"]![2]!["choices"]!.AsArray();
+
+        Assert.Equal(31, choices.Count);
+        Assert.Contains(choices, c => (string?)c!["value"] == "pink_light");
+        Assert.Contains(choices, c => (string?)c!["value"] == "black_dark");
+        Assert.Equal("none", (string?)choices[^1]!["value"]);
+    }
+
     // ── Rename list ──────────────────────────────────────────────────────────
 
     private static readonly CardsList Backlog = new() { Id = "l1", Name = "Backlog", IdBoard = "b1" };

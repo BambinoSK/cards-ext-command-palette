@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -13,8 +14,8 @@ namespace CardsExtension.Pages;
 
 /// <summary>
 /// ContentPage that hosts an Adaptive Card form for editing a card's title,
-/// description and labels together.
-/// API: PUT /1/cards/{cardId} with { name, desc, idLabels } (single request)
+/// description, due date and labels together.
+/// API: PUT /1/cards/{cardId} with { name, desc, idLabels, due } (single request)
 /// </summary>
 internal sealed partial class EditCardPage : ContentPage
 {
@@ -111,11 +112,33 @@ internal sealed partial class EditCardPage : ContentPage
         _ => "\U000026AA",
     };
 
+    /// <summary>
+    /// The due date the form's fields describe, in local time; null when the date is empty.
+    /// A date without a time is due at noon. False when the fields cannot be read.
+    /// </summary>
+    internal static bool TryReadDue(string? date, string? time, out DateTimeOffset? due)
+    {
+        due = null;
+        if (string.IsNullOrWhiteSpace(date))
+            return true;
+        if (!DateTime.TryParseExact(date.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day))
+            return false;
+
+        var timeOfDay = new TimeSpan(12, 0, 0);
+        if (!string.IsNullOrWhiteSpace(time)
+            && !TimeSpan.TryParseExact(time.Trim(), [@"hh\:mm", @"hh\:mm\:ss"], CultureInfo.InvariantCulture, out timeOfDay))
+            return false;
+
+        due = new DateTimeOffset(DateTime.SpecifyKind(day + timeOfDay, DateTimeKind.Local));
+        return true;
+    }
+
     // ── Inner FormContent ────────────────────────────────────────────────────
 
     /// <summary>
     /// Adaptive Card form with Title (required), Description (optional, clearable
-    /// to empty) and Labels: one pill button per board label, clicked to toggle.
+    /// to empty), Due date and time, and Labels: one pill button per board label,
+    /// clicked to toggle.
     /// On Save, PUTs the changed fields in one request and navigates back.
     /// </summary>
     private sealed partial class EditCardForm : FormContent
@@ -131,8 +154,11 @@ internal sealed partial class EditCardPage : ContentPage
         // Null when the board's labels could not be loaded: labels are then left untouched.
         private readonly HashSet<string>? _initialLabelIds;
         private readonly HashSet<string> _selectedLabelIds = [];
+        private readonly DateTime? _initialDueLocal;
         private string _title;
         private string _desc;
+        private string _dueDate = string.Empty;
+        private string _dueTime = string.Empty;
 
         public EditCardForm(CardsService cardsService, CardsCard card, IReadOnlyList<CardsLabel>? boardLabels, string? labelsError, Action? onCompleted)
         {
@@ -141,6 +167,14 @@ internal sealed partial class EditCardPage : ContentPage
             _onCompleted = onCompleted;
             _title = card.Name;
             _desc = card.Desc;
+            if (card.TryGetDueUtc(out var dueUtc))
+            {
+                // Minutes only: the form cannot show seconds, so they must not count as a change.
+                var local = dueUtc.ToLocalTime();
+                _initialDueLocal = local.AddTicks(-(local.Ticks % TimeSpan.TicksPerMinute));
+                _dueDate = _initialDueLocal.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                _dueTime = _initialDueLocal.Value.ToString("HH:mm", CultureInfo.InvariantCulture);
+            }
 
             var template = JsonNode.Parse("""
             {
@@ -178,6 +212,35 @@ internal sealed partial class EditCardPage : ContentPage
                         "value": "${currentDesc}",
                         "isMultiline": true,
                         "maxLength": 16384
+                    },
+                    {
+                        "type": "ColumnSet",
+                        "columns": [
+                            {
+                                "type": "Column",
+                                "width": "stretch",
+                                "items": [
+                                    {
+                                        "type": "Input.Date",
+                                        "label": "Due date",
+                                        "id": "CardDueDate",
+                                        "value": "${currentDueDate}"
+                                    }
+                                ]
+                            },
+                            {
+                                "type": "Column",
+                                "width": "stretch",
+                                "items": [
+                                    {
+                                        "type": "Input.Time",
+                                        "label": "Due time",
+                                        "id": "CardDueTime",
+                                        "value": "${currentDueTime}"
+                                    }
+                                ]
+                            }
+                        ]
                     },
                     {
                         "type": "TextBlock",
@@ -249,6 +312,8 @@ internal sealed partial class EditCardPage : ContentPage
                 ["title"] = _card.Name,
                 ["currentTitle"] = _title,
                 ["currentDesc"] = _desc,
+                ["currentDueDate"] = _dueDate,
+                ["currentDueTime"] = _dueTime,
             };
             for (var i = 0; i < _pills.Count; i++)
             {
@@ -265,6 +330,8 @@ internal sealed partial class EditCardPage : ContentPage
             var formInput = JsonNode.Parse(inputs)?.AsObject();
             _title = formInput?["CardTitle"]?.ToString() ?? string.Empty;
             _desc = formInput?["CardDescription"]?.ToString() ?? string.Empty;
+            _dueDate = formInput?["CardDueDate"]?.ToString() ?? string.Empty;
+            _dueTime = formInput?["CardDueTime"]?.ToString() ?? string.Empty;
 
             var action = string.IsNullOrWhiteSpace(data) ? null : JsonNode.Parse(data)?.AsObject();
             if ((string?)action?["action"] == ToggleLabelAction && (string?)action["labelId"] is { } labelId)
@@ -282,7 +349,7 @@ internal sealed partial class EditCardPage : ContentPage
 
         private CommandResult Save()
         {
-            if (string.IsNullOrWhiteSpace(_title))
+            if (string.IsNullOrWhiteSpace(_title) || !TryReadDue(_dueDate, _dueTime, out var due))
                 return CommandResult.KeepOpen();
 
             // Send only changed fields (null = untouched); the form's copy of the card may be stale.
@@ -291,18 +358,20 @@ internal sealed partial class EditCardPage : ContentPage
             // Description is intentionally allowed to be empty - this clears the
             // description. The empty string is a valid, intentional value.
             var descToSend = NormalizeNewlines(_desc) != NormalizeNewlines(_card.Desc) ? _desc : null;
+            DueChange? dueToSend = due?.LocalDateTime != _initialDueLocal ? new DueChange(due) : null;
+
             List<string>? labelsToSend = _initialLabelIds is not null && !_initialLabelIds.SetEquals(_selectedLabelIds)
                 ? [.. _selectedLabelIds]
                 : null;
 
-            if (titleToSend is null && descToSend is null && labelsToSend is null)
+            if (titleToSend is null && descToSend is null && labelsToSend is null && dueToSend is null)
                 return CommandResult.GoBack();
 
             _ = Task.Run(async () =>
             {
                 try
                 {
-                    await _cardsService.UpdateCardAsync(_card.Id, titleToSend, descToSend, labelsToSend, CancellationToken.None).ConfigureAwait(false);
+                    await _cardsService.UpdateCardAsync(_card.Id, titleToSend, descToSend, labelsToSend, dueToSend, CancellationToken.None).ConfigureAwait(false);
                     _onCompleted?.Invoke();
                 }
                 catch (Exception ex)

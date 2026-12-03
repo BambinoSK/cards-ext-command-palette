@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using CardsExtension.Pages;
 using CardsExtension.Services;
 using CardsExtension.Settings;
@@ -13,7 +15,8 @@ namespace CardsExtension;
 /// TopLevelCommands(): returns the single board-list entry.
 ///   MoreCommands on the top-level item exposes the Settings page.
 ///
-/// FallbackCommands(): boards and lists matching the main search text (BoardListFallbackItem).
+/// FallbackCommands(): boards, lists and cards matching the main search text (BoardListFallbackItem),
+///   one per row; the Main search results setting picks how many.
 ///
 /// Settings:
 ///   Wired via CommandProvider.Settings = _settingsManager.Settings.
@@ -36,7 +39,10 @@ public partial class CardsExtensionCommandsProvider : CommandProvider
     private readonly CardsSettingsManager _settingsManager = CardsSettingsManager.Instance;
     private readonly BoardListPage _boardListPage;
     private readonly ICommandItem[] _commands;
-    private readonly IFallbackCommandItem[] _fallbacks;
+    private readonly BoardIndex _boardIndex;
+    // Rows are kept when the count drops, so raising it again hands the host the same objects.
+    private readonly List<BoardListFallbackItem> _fallbackRows = [];
+    private IFallbackCommandItem[] _fallbacks;
 
     public CardsExtensionCommandsProvider()
     {
@@ -63,20 +69,39 @@ public partial class CardsExtensionCommandsProvider : CommandProvider
             },
         ];
 
-        var boardIndex = new BoardIndex(_cardsService);
-        Auth.AuthService.SignedOut += boardIndex.Clear;
-        _fallbacks = new IFallbackCommandItem[BoardListFallbackItem.Count];
-        for (var rank = 0; rank < _fallbacks.Length; rank++)
-        {
-            _fallbacks[rank] = new BoardListFallbackItem(_cardsService, boardIndex, rank);
-        }
+        _boardIndex = new BoardIndex(_cardsService);
+        Auth.AuthService.SignedOut += _boardIndex.Clear;
+        _fallbacks = FallbackRows(_settingsManager.MainSearchResults);
 
         Settings = _settingsManager.Settings;
+        _settingsManager.Settings.SettingsChanged += (_, _) => OnSettingsChanged();
     }
 
     public override ICommandItem[] TopLevelCommands() => _commands;
 
     public override IFallbackCommandItem[] FallbackCommands() => _fallbacks;
+
+    private IFallbackCommandItem[] FallbackRows(int count)
+    {
+        lock (_fallbackRows)
+        {
+            while (_fallbackRows.Count < count)
+                _fallbackRows.Add(new BoardListFallbackItem(_cardsService, _boardIndex, _fallbackRows.Count));
+
+            return _fallbackRows.Take(count).ToArray<IFallbackCommandItem>();
+        }
+    }
+
+    // The host reads FallbackCommands again when the provider raises ItemsChanged.
+    private void OnSettingsChanged()
+    {
+        var count = _settingsManager.MainSearchResults;
+        if (count == _fallbacks.Length)
+            return;
+
+        _fallbacks = FallbackRows(count);
+        RaiseItemsChanged();
+    }
 
     /// <summary>
     /// Enables the host's built-in Pin mechanism for nested commands.

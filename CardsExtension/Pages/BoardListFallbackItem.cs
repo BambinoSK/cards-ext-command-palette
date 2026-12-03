@@ -11,8 +11,6 @@ namespace CardsExtension.Pages;
 /// </summary>
 internal sealed partial class BoardListFallbackItem : FallbackCommandItem
 {
-    internal const int Count = 3;
-
     private static readonly IconInfo BoardIcon = IconHelpers.FromRelativePaths(@"Assets\StoreLogo.png", @"Assets\StoreLogo.png");
     private static readonly IconInfo ListIcon = new("\uE8FD"); // BulletedList
     private static readonly IconInfo CardIcon = new("\uE739"); // Checkbox

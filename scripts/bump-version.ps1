@@ -1,7 +1,7 @@
 # bump-version.ps1
 # Raises the package version in Package.appxmanifest and the csproj.
 # Committing, tagging (vX.Y.Z) and pushing are left to you; pushing the tag
-# makes the Build workflow create a draft GitHub release.
+# makes the Build workflow publish a GitHub release.
 #
 # Usage (from anywhere in the repo):
 #   .\scripts\bump-version.ps1           # patch: 1.0.0 -> 1.0.1

@@ -3,6 +3,7 @@
 // the exact wire behavior of CardsService: endpoints, query params, JSON
 // bodies for write calls, Bearer auth, and the 401 -> refresh -> retry flow.
 
+using System;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
@@ -84,6 +85,33 @@ public sealed class CardsServiceIntegrationTests
         var list = Assert.Single(lists);
         Assert.Equal("To Do", list.Name);
         Assert.Contains("/1/boards/b1/lists?filter=open", Assert.Single(handler.Requests).Url);
+    }
+
+    [Fact]
+    public async Task GetListsAsync_WithCardIds_ReturnsEachListsOpenCards()
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("GET", "/1/boards/b1/lists", (200, """[ { "id": "l1", "name": "To Do", "cards": [ { "id": "c1" }, { "id": "c2" } ] }, { "id": "l2", "name": "Done", "cards": [] } ]"""));
+
+        var lists = await service.GetListsAsync("b1", withCardIds: true);
+
+        Assert.Equal([2, 0], lists.Select(l => l.Cards!.Count));
+        Assert.Contains("/1/boards/b1/lists?filter=open&cards=open&card_fields=id", Assert.Single(handler.Requests).Url);
+    }
+
+    [Fact]
+    public async Task DataVersion_CountsSuccessfulWrites_ButNotReadsOrComments()
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("GET", "/1/boards/b1/lists", (200, "[]"));
+        handler.Stub("POST", "/1/labels", (200, """{ "id": "lb1" }"""));
+        handler.Stub("POST", "/1/cards/c1/actions/comments", (200, "{}"));
+
+        await service.GetListsAsync("b1");
+        await service.CreateLabelAsync("b1", "Docs", null);
+        await service.AddCommentAsync("c1", "Hi");
+
+        Assert.Equal(1, service.DataVersion);
     }
 
     [Fact]
@@ -273,6 +301,33 @@ public sealed class CardsServiceIntegrationTests
 
         Assert.Equal("{\"idLabels\":\"lb1,lb2\"}", handler.Requests[0].Body);
         Assert.Equal("{\"idLabels\":\"\"}", handler.Requests[1].Body);
+    }
+
+    [Fact]
+    public async Task UpdateCardAsync_SendsTheDueDateInUtc_OrNullToRemoveIt()
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("PUT", "/1/cards/c1", (200, "{}"), (200, "{}"));
+
+        await service.UpdateCardAsync("c1", null, null, due: new DueChange(new DateTimeOffset(2026, 12, 5, 16, 30, 0, TimeSpan.FromHours(2))));
+        await service.UpdateCardAsync("c1", null, null, due: new DueChange(null));
+
+        Assert.Equal("{\"due\":\"2026-12-05T14:30:00.000Z\"}", handler.Requests[0].Body);
+        Assert.Equal("{\"due\":null}", handler.Requests[1].Body);
+    }
+
+    [Fact]
+    public async Task CreateLabelAsync_PostsNameColorAndBoard_AndReturnsTheLabel()
+    {
+        var (service, handler) = MakeService();
+        handler.Stub("POST", "/1/labels", (200, """{ "id": "lb9", "name": "Docs", "color": "blue" }"""), (200, """{ "id": "lb10", "name": "Plain", "color": null }"""));
+
+        var label = await service.CreateLabelAsync("b1", "Docs", "blue");
+        await service.CreateLabelAsync("b1", "Plain", null);
+
+        Assert.Equal("lb9", label.Id);
+        Assert.Equal("{\"name\":\"Docs\",\"color\":\"blue\",\"idBoard\":\"b1\"}", handler.Requests[0].Body);
+        Assert.Equal("{\"name\":\"Plain\",\"color\":null,\"idBoard\":\"b1\"}", handler.Requests[1].Body);
     }
 
     [Fact]

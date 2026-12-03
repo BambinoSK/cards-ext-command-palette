@@ -20,29 +20,30 @@ Browse and manage your Trello boards, lists and cards from PowerToys Command Pal
 
 ## Screenshots
 
-**Card actions**
-
-![Card actions menu](Assets/card_commands.png)
-
-**Cards with details, labels and due dates**
-
-![Cards with details](Assets/cards_page.png)
-
-**Lists on a board**
+**Lists on a board, with their card counts**
 
 ![Lists on a board](Assets/lists_page.png)
 
+**Cards with labels, due dates and details**
+
+![Cards with details](Assets/cards_page.png)
+
+**Boards, lists and cards in the main Command Palette search**
+
+![Main search](Assets/main_search.png)
+
 ## Features
 
-- **Browse** your boards, lists and cards, with live search on each page
+- **Browse** your boards, lists and cards, with live search on each page and each list's card count
 - **Card details** in a side panel: description (Markdown), labels, due date, and optionally checklists, members and attachments
 - **Filter** cards: All, Completed, Incomplete, Overdue
 - **Create** a card by typing its name in the search box
-- **Edit** a card's title, description and labels (from the board's existing labels)
+- **Edit** a card's title, description, due date and time, and labels
+- **Create labels** on a board, in any Trello color
 - **Mark** cards complete or incomplete
 - **Reorder** cards in a list with Move up and Move down
 - **Lists**: create a list by typing its name on a board, rename it, reorder lists with Move up and Move down, and archive a list
-- **Move** a card to another list, or **copy** it to one
+- **Move** a card to another list, or copy it to one
 - **Comments**: read, add, edit, delete and copy comments
 - **Archive** cards, and search archived cards on a board to unarchive them
 - **Search** all cards on a board
@@ -66,6 +67,7 @@ Browse and manage your Trello boards, lists and cards from PowerToys Command Pal
 | `Ctrl` + `Shift` + `O` | Show the card's comments |
 | `Ctrl` + `O` | Open the card in the browser |
 | `Ctrl` + `Shift` + `C` | Copy the card's URL, or the comment's text |
+| `Ctrl` + `L` | Create a label on the list's board |
 | `Ctrl` + `F` | Search cards on the list's board |
 | `Ctrl` + `Shift` + `F` | Search archived cards on the list's board |
 | `Ctrl` + `Shift` + `Delete` | Archive the card or list, or delete your comment |
@@ -79,7 +81,11 @@ Browse and manage your Trello boards, lists and cards from PowerToys Command Pal
 
 ## Install
 
-**Microsoft Store:** [Get Cards For Command Palette](https://apps.microsoft.com/detail/9NPG5G5QJFTC)
+Install it from the Microsoft Store:
+
+<a href="https://apps.microsoft.com/detail/9NPG5G5QJFTC?mode=direct"><img src="https://get.microsoft.com/images/en-us%20dark.svg" alt="Get it from Microsoft" width="200"></a>
+
+The Store version updates automatically. You can also download the latest package from the [Releases](https://github.com/BambinoSK/cards-ext-command-palette/releases) page, or build it from source (see below).
 
 After installing, open Command Palette and search for **Cards**.
 
@@ -103,8 +109,11 @@ Open Command Palette settings and select the Cards extension:
 | Fetch card checklists | Off | Load checklist items in card details |
 | Fetch card members | Off | Load assigned members in card details |
 | Fetch card attachments | Off | Load attachments in card details |
+| Main search results | 3 | How many boards, lists and cards the main Command Palette search shows |
 
 The three fetch options are off by default because each one adds requests per card, which can hit Trello's rate limit on large boards.
+
+Each main search row is a separate entry, "Trello boards, lists and cards (match N)", in Command Palette's own settings for the Cards extension. When you raise **Main search results**, the new rows start with **Include in global results** off, so they appear below the other results until you turn it on for each of them.
 
 ## Troubleshooting
 

@@ -64,7 +64,7 @@ internal sealed class CardsCard
     // ── Computed display helpers ─────────────────────────────────────────────
 
     /// <summary>Parses <see cref="Due"/> into a UTC instant; a value without an offset is taken as UTC.</summary>
-    private bool TryGetDueUtc(out DateTime dueUtc)
+    internal bool TryGetDueUtc(out DateTime dueUtc)
     {
         dueUtc = default;
         if (string.IsNullOrEmpty(Due)) return false;

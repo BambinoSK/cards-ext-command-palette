@@ -1,5 +1,8 @@
+using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Linq;
 using Microsoft.CommandPalette.Extensions.Toolkit;
 using CardsExtension.Helpers;
 
@@ -27,6 +30,10 @@ internal sealed partial class CardsSettingsManager : JsonSettingsManager
     private const string KeyFetchChecklists  = "cards.fetchChecklists";
     private const string KeyFetchMembers     = "cards.fetchMembers";
     private const string KeyFetchAttachments = "cards.fetchAttachments";
+    private const string KeyMainSearchResults = "cards.mainSearchResults";
+
+    public const int DefaultMainSearchResults = 3;
+    public const int MaxMainSearchResults = 10;
 
     public const string PosTop    = "top";
     public const string PosBottom = "bottom";
@@ -50,6 +57,7 @@ internal sealed partial class CardsSettingsManager : JsonSettingsManager
     private readonly ToggleSetting    _fetchChecklists;
     private readonly ToggleSetting    _fetchMembers;
     private readonly ToggleSetting    _fetchAttachments;
+    private readonly ChoiceSetSetting _mainSearchResults;
 
     private CardsSettingsManager()
     {
@@ -102,12 +110,22 @@ internal sealed partial class CardsSettingsManager : JsonSettingsManager
             Description = "Load attachments (files and links) in card details. Off reduces the risk of hitting Trello's rate limit.",
         };
 
+        _mainSearchResults = new ChoiceSetSetting(
+            KeyMainSearchResults,
+            Enumerable.Range(1, MaxMainSearchResults).Select(n => new ChoiceSetSetting.Choice(Number(n), Number(n))).ToList())
+        {
+            Label = "Main search results",
+            Description = "Number of Trello results in the main search",
+            Value = Number(DefaultMainSearchResults),
+        };
+
         Settings.Add(_autoShowDetails);
         Settings.Add(_newCardPosition);
         Settings.Add(_themeOverride);
         Settings.Add(_fetchChecklists);
         Settings.Add(_fetchMembers);
         Settings.Add(_fetchAttachments);
+        Settings.Add(_mainSearchResults);
 
         LoadSettings();
 
@@ -182,4 +200,13 @@ internal sealed partial class CardsSettingsManager : JsonSettingsManager
     /// </summary>
     public bool FetchAttachments =>
         Settings.TryGetSetting<bool>(KeyFetchAttachments, out var v) ? v : false;
+
+    /// <summary>How many rows of Trello results the main search shows, 1 to <see cref="MaxMainSearchResults"/>.</summary>
+    public int MainSearchResults =>
+        ParseMainSearchResults(Settings.TryGetSetting<string>(KeyMainSearchResults, out var v) ? v : null);
+
+    internal static int ParseMainSearchResults(string? value) =>
+        int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? Math.Clamp(n, 1, MaxMainSearchResults) : DefaultMainSearchResults;
+
+    private static string Number(int n) => n.ToString(CultureInfo.InvariantCulture);
 }

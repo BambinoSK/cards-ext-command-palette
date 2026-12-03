@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -38,6 +39,9 @@ internal sealed partial class ListsPage : DynamicListPage
     // after a pause both refresh, without reloading during normal browsing.
     private DateTime _lastLoadTime = DateTime.MinValue;
     private static readonly TimeSpan StaleThreshold = TimeSpan.FromSeconds(30);
+    // CardsService.DataVersion at the last load: a write since then (such as a card added) reloads the card counts.
+    private int _loadedDataVersion;
+    private bool _watchingWrites;
 
     // The host's IncrementalRefresh sentinel: re-render without moving the selection.
     private const int KeepSelection = -2;
@@ -92,7 +96,7 @@ internal sealed partial class ListsPage : DynamicListPage
         // so the FIRST GetItems() (user actually navigated here) triggers the
         // load; revisits after 30s pick up external changes.
         // Runs before the error check so a failed load is retried after StaleThreshold.
-        if (!IsLoading && DateTime.UtcNow - _lastLoadTime > StaleThreshold)
+        if (!IsLoading && (DateTime.UtcNow - _lastLoadTime > StaleThreshold || _cardsService.DataVersion != _loadedDataVersion))
         {
             LoadListsInBackground();
         }
@@ -180,6 +184,7 @@ internal sealed partial class ListsPage : DynamicListPage
         item.Command = cardsPage;
         item.Title = list.Name;
         item.Icon = new IconInfo("\uE8FD"); // BulletedList
+        item.Tags = list.Cards is { } cards ? [CardCountTag(cards.Count)] : [];
         item.MoreCommands =
         [
             new CommandContextItem(searchCardsPage)
@@ -211,6 +216,12 @@ internal sealed partial class ListsPage : DynamicListPage
                 RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.Down),
             },
             new Separator(),
+            new CommandContextItem(new CreateLabelPage(_cardsService, _board))
+            {
+                Title = "Create label on this board",
+                RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.L),
+            },
+            new Separator(),
             new CommandContextItem(new ArchiveListCommand(_cardsService, list, LoadListsInBackground))
             {
                 Title = "Archive list",
@@ -222,6 +233,11 @@ internal sealed partial class ListsPage : DynamicListPage
         _itemCache[list.Id] = (item, version);
         return item;
     }
+
+    private static Tag CardCountTag(int count) => new(count.ToString(CultureInfo.InvariantCulture))
+    {
+        ToolTip = count == 1 ? "1 card" : $"{count.ToString(CultureInfo.InvariantCulture)} cards",
+    };
 
     private void OnListCreated()
     {
@@ -245,16 +261,39 @@ internal sealed partial class ListsPage : DynamicListPage
         }
     }
 
+    // The host calls GetItems again on ItemsChanged only while it holds the page, so a write
+    // reloads the shown page and the one under a CardsPage. Weak, so a dropped page can be collected.
+    private static void WatchWrites(CardsService service, ListsPage page)
+    {
+        var weak = new WeakReference<ListsPage>(page);
+        Action? onWrite = null;
+        onWrite = () =>
+        {
+            if (weak.TryGetTarget(out var target))
+                target.RaiseItemsChanged(KeepSelection);
+            else
+                service.DataChanged -= onWrite;
+        };
+        service.DataChanged += onWrite;
+    }
+
     private void LoadListsInBackground()
     {
+        if (!_watchingWrites)
+        {
+            _watchingWrites = true;
+            WatchWrites(_cardsService, this);
+        }
+
         IsLoading = true;
         // _errorMessage is cleared on success only, so the error row stays while a retry runs.
 
+        var dataVersion = _cardsService.DataVersion;
         Task.Run(async () =>
         {
             try
             {
-                var lists = await _cardsService.GetListsAsync(_board.Id, CancellationToken.None).ConfigureAwait(false);
+                var lists = await _cardsService.GetListsAsync(_board.Id, CancellationToken.None, withCardIds: true).ConfigureAwait(false);
                 _lists = [.. lists.OrderBy(l => l.Pos)];
                 Interlocked.Increment(ref _listsVersion);
                 foreach (var goneId in _itemCache.Keys.Where(id => !lists.Any(l => l.Id == id)))
@@ -273,6 +312,7 @@ internal sealed partial class ListsPage : DynamicListPage
             {
                 // Also set on failure: the stale check retries only after StaleThreshold.
                 _lastLoadTime = DateTime.UtcNow;
+                _loadedDataVersion = dataVersion;
                 IsLoading = false;
                 RaiseItemsChanged();
             }

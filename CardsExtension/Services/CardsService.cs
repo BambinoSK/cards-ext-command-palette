@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -37,6 +38,9 @@ namespace CardsExtension.Services;
 // the test process, and the production constructor only references the
 // shared static client (never disposed, process-lifetime by design).
 #pragma warning disable CA1001
+/// <summary>A new due date for a card; a null Due removes it.</summary>
+internal readonly record struct DueChange(DateTimeOffset? Due);
+
 internal sealed class CardsService
 {
     private const string BaseUrl = "https://api.trello.com/1";
@@ -88,6 +92,11 @@ internal sealed class CardsService
     /// </summary>
     public event Action? DataChanged;
 
+    private int _dataVersion;
+
+    /// <summary>Counts the writes that raise <see cref="DataChanged"/>, for pages that check for changes when shown.</summary>
+    public int DataVersion => Volatile.Read(ref _dataVersion);
+
     // ── Authenticated request helpers ───────────────────────────────────────
 
     /// <summary>
@@ -126,7 +135,10 @@ internal sealed class CardsService
     {
         // Comment endpoints are /cards/{id}/actions/comments and /actions/{id}.
         if (method != HttpMethod.Get && response.IsSuccessStatusCode && !url.Contains("/actions/", StringComparison.Ordinal))
+        {
+            Interlocked.Increment(ref _dataVersion);
             DataChanged?.Invoke();
+        }
 
         return response;
     }
@@ -193,12 +205,12 @@ internal sealed class CardsService
     // ── GET /1/boards/{id}/lists ────────────────────────────────────────────
 
     /// <summary>
-    /// Returns all open lists on a board.
-    /// Verified endpoint: GET /1/boards/{boardId}/lists?filter=open
+    /// Returns all open lists on a board, with the ids of each list's open cards when asked.
+    /// Verified endpoint: GET /1/boards/{boardId}/lists?filter=open[&cards=open&card_fields=id]
     /// </summary>
-    public async Task<List<CardsList>> GetListsAsync(string boardId, CancellationToken ct = default)
+    public async Task<List<CardsList>> GetListsAsync(string boardId, CancellationToken ct = default, bool withCardIds = false)
     {
-        var url = $"{BaseUrl}/boards/{boardId}/lists?filter=open";
+        var url = $"{BaseUrl}/boards/{boardId}/lists?filter=open" + (withCardIds ? "&cards=open&card_fields=id" : string.Empty);
         var json = await GetStringAuthAsync(url, ct).ConfigureAwait(false);
         return JsonSerializer.Deserialize(json, CardsJsonContext.Default.ListCardsList) ?? [];
     }
@@ -235,12 +247,12 @@ internal sealed class CardsService
     // ── GET /1/cards/{id} - One card ────────────────────────────────────────
 
     /// <summary>
-    /// Returns a card's current title, description and labels.
+    /// Returns a card's current title, description, labels and due date.
     /// Endpoint: GET /1/cards/{cardId}?fields=…
     /// </summary>
     public async Task<CardsCard?> GetCardAsync(string cardId, CancellationToken ct = default)
     {
-        var url = $"{BaseUrl}/cards/{Uri.EscapeDataString(cardId)}?fields=name,desc,idList,idBoard,labels";
+        var url = $"{BaseUrl}/cards/{Uri.EscapeDataString(cardId)}?fields=name,desc,idList,idBoard,labels,due,dueComplete";
         var json = await GetStringAuthAsync(url, ct).ConfigureAwait(false);
         return JsonSerializer.Deserialize(json, CardsJsonContext.Default.CardsCard);
     }
@@ -401,6 +413,27 @@ internal sealed class CardsService
         return JsonSerializer.Deserialize(json, CardsJsonContext.Default.CardsList);
     }
 
+    // ── POST /1/labels - Create label ───────────────────────────────────────
+
+    /// <summary>
+    /// Creates a label on a board. A null color makes a label without a color.
+    /// Endpoint: POST /1/labels with a JSON body { name, color, idBoard }.
+    /// </summary>
+    public async Task<CardsLabel> CreateLabelAsync(string boardId, string name, string? color, CancellationToken ct = default)
+    {
+        var body = new JsonObject
+        {
+            ["name"] = name,
+            ["color"] = color,
+            ["idBoard"] = boardId,
+        };
+        using var response = await SendAuthJsonAsync($"{BaseUrl}/labels", HttpMethod.Post, body, ct).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        var json = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        return JsonSerializer.Deserialize(json, CardsJsonContext.Default.CardsLabel)
+            ?? throw new InvalidOperationException("Trello returned no label.");
+    }
+
     // ── PUT /1/lists/{id}?pos=… - Update list position ──────────────────────
 
     /// <summary>
@@ -513,14 +546,16 @@ internal sealed class CardsService
     /// query parameters to be replaced by a JSON body. desc may be an
     /// intentional empty string to clear the description.)
     /// labelIds replaces the card's whole label set, as a comma-separated idLabels; an empty list removes all labels.
+    /// due sets the due date, or removes it when its Due is null.
     /// A null argument is omitted from the body (field left unchanged).
     /// </summary>
-    public async Task UpdateCardAsync(string cardId, string? name, string? desc, IReadOnlyList<string>? labelIds = null, CancellationToken ct = default)
+    public async Task UpdateCardAsync(string cardId, string? name, string? desc, IReadOnlyList<string>? labelIds = null, DueChange? due = null, CancellationToken ct = default)
     {
         var body = new JsonObject();
         if (name is not null) body["name"] = name;
         if (desc is not null) body["desc"] = desc;
         if (labelIds is not null) body["idLabels"] = string.Join(',', labelIds);
+        if (due is { } change) body["due"] = change.Due?.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
         if (body.Count == 0) return;
 
         using var response = await SendAuthJsonAsync($"{BaseUrl}/cards/{cardId}", HttpMethod.Put, body, ct).ConfigureAwait(false);

@@ -45,6 +45,19 @@ public sealed class ShortcutTests
         AssertShortcuts(new ListsPage(Service(), Board).GetListItem(Backlog, 0).MoreCommands);
 
     [Theory]
+    [InlineData(1, "1", "1 card")]
+    [InlineData(12, "12", "12 cards")]
+    public void ListRow_TagsTheCardCount(int count, string text, string toolTip)
+    {
+        var list = new CardsList { Id = "l1", Name = "Backlog", Cards = [.. Enumerable.Range(0, count).Select(i => new CardsCard { Id = $"c{i}" })] };
+
+        var tag = Assert.Single(new ListsPage(Service(), Board).GetListItem(list, 0).Tags);
+
+        Assert.Equal(text, tag.Text);
+        Assert.Equal(toolTip, tag.ToolTip);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void SearchResultMenu(bool archived) =>
